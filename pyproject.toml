@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "encrypted-vision"
+version = "0.1.0"
+description = "Train CNNs on authenticated image shards and evaluate a polynomial CNN under CKKS."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "torch==2.9.1", "numpy>=2.1,<2.4", "pillow>=11",
+  "cryptography>=45", "scikit-learn>=1.6", "tenseal==0.3.18",
+]
+
+[project.optional-dependencies]
+cloud = ["boto3>=1.37"]
+test = ["pytest>=8", "moto[s3]>=5", "ruff>=0.12"]
+
+[project.scripts]
+encrypted-vision = "encrypted_vision.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
