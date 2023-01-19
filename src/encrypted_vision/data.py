@@ -6,12 +6,14 @@ import math
 import os
 import re
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 import numpy as np
+import torch
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from torch.utils.data import IterableDataset, get_worker_info
 
 from .storage import Store
 
@@ -111,3 +113,90 @@ def write_split(
     header = _HEADER.pack(count, shard_size, num_classes, *shape)
     store.put(manifest, generation + cipher.encrypt(_nonce(0), header, _DOMAIN))
     return count
+
+
+class EncryptedDataset(IterableDataset):
+    """Read a fixed generation. Each rank and worker receives disjoint shards."""
+
+    def __init__(
+        self,
+        root: str,
+        split: str,
+        *,
+        key: bytes,
+        shuffle: bool = False,
+        seed: int = 0,
+        rank: int = 0,
+        world_size: int = 1,
+    ):
+        super().__init__()
+        if not 0 <= rank < world_size:
+            raise ValueError("expected 0 <= rank < world_size")
+        if seed < 0:
+            raise ValueError("seed must be nonnegative")
+        manifest = _manifest(split)
+        self.root, self.split = os.fspath(root), split
+        self.rank, self.world_size = rank, world_size
+        self.shuffle, self.seed = shuffle, seed
+        self._epoch = torch.zeros((), dtype=torch.int64).share_memory_()
+        blob = Store(root).get(manifest, _SALT_BYTES + _HEADER.size + _TAG_BYTES)
+        self._generation = blob[:_SALT_BYTES]
+        self._key = key
+        cipher = _cipher(key, split, self._generation)
+        header = cipher.decrypt(_nonce(0), blob[_SALT_BYTES:], _DOMAIN)
+        self.total_count, self.shard_size, self.num_classes, c, h, w = _HEADER.unpack(header)
+        self.shape = (c, h, w)
+        self._row_size = _row_size(self.shape, self.shard_size)
+        self.num_shards = (self.total_count + self.shard_size - 1) // self.shard_size
+
+    def set_epoch(self, epoch: int) -> None:
+        """Call before creating the next iterator, including with persistent workers."""
+        if epoch < 0:
+            raise ValueError("epoch must be nonnegative")
+        self._epoch.fill_(epoch)
+
+    def shard_indices(self) -> list[int]:
+        order = np.arange(self.num_shards)
+        if self.shuffle:
+            # All workers generate the same order before partitioning.
+            np.random.default_rng([self.seed, int(self._epoch)]).shuffle(order)
+        return order[self.rank :: self.world_size].tolist()
+
+    def shard_count(self, index: int) -> int:
+        """Return the row count for one global shard index."""
+        if not 0 <= index < self.num_shards:
+            raise IndexError(index)
+        return min(self.shard_size, self.total_count - index * self.shard_size)
+
+    def __len__(self) -> int:
+        return sum(self.shard_count(i) for i in self.shard_indices())
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, int]]:
+        worker = get_worker_info()
+        indices = self.shard_indices()
+        if worker is not None:
+            indices = indices[worker.id :: worker.num_workers]
+        store = Store(self.root)
+        cipher = _cipher(self._key, self.split, self._generation)
+        for index in indices:
+            n = self.shard_count(index)
+            name = _shard(self.split, self._generation, index)
+            payload = store.get(name, self._row_size * n + _TAG_BYTES)
+            rows = cipher.decrypt(_nonce(index + 1), payload, _DOMAIN)
+            del payload
+            order = np.arange(n)
+            if self.shuffle:
+                np.random.default_rng([self.seed, int(self._epoch), index + 1]).shuffle(order)
+            for row in order:
+                start = int(row) * self._row_size
+                (label,) = _LABEL.unpack_from(rows, start)
+                pixels = np.frombuffer(
+                    rows,
+                    dtype=np.uint8,
+                    count=self._row_size - _LABEL.size,
+                    offset=start + _LABEL.size,
+                )
+                # Copy only this sample. Buffered batches must not retain whole shards.
+                tensor = torch.tensor(pixels.reshape(self.shape), dtype=torch.float32)
+                yield tensor.div_(255.0), label
+            del rows, pixels
