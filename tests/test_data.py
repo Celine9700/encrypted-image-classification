@@ -1,0 +1,38 @@
+"""Split integrity, snapshot publication and DataLoader integration tests."""
+
+import os
+
+import numpy as np
+import pytest
+import torch
+
+from encrypted_vision.data import EncryptedDataset, write_split
+
+
+@pytest.fixture
+def key():
+    return os.urandom(32)
+
+
+def records(n):
+    for i in range(n):
+        yield np.full((3, 5, 7), i, dtype=np.uint8), i
+
+
+def publish(root, key, split="train", n=17):
+    result = write_split(root, split, records(n), key=key, shard_size=4, num_classes=32)
+    assert result == n
+    return EncryptedDataset(root, split, key=key)
+
+
+def test_shape_and_roundtrip(tmp_path, key):
+    ds = publish(tmp_path, key)
+    assert ds.shape == (3, 5, 7)
+    assert ds.num_classes == 32
+    assert ds.shard_size == 4 and ds.num_shards == 5
+    assert ds.total_count == len(ds) == 17
+    for i, (image, label) in enumerate(ds):
+        assert image.dtype == torch.float32
+        torch.testing.assert_close(image, torch.full(ds.shape, i / 255))
+        assert label == i
+    assert [label for _, label in ds] == list(range(17))
