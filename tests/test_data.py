@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 import torch
+from cryptography.exceptions import InvalidTag
 
 from encrypted_vision.data import EncryptedDataset, write_split
 
@@ -56,3 +57,28 @@ def test_generation_snapshot_and_failed_write(tmp_path, key):
     copies = list((tmp_path / "train").glob("*/00000000.bin"))
     assert len(copies) == 3
     assert len({p.read_bytes() for p in copies}) == 3
+
+
+def test_authentication_and_order(tmp_path, key):
+    ds = publish(tmp_path, key)
+    with pytest.raises(InvalidTag):
+        EncryptedDataset(tmp_path, "train", key=os.urandom(32))
+    manifest = tmp_path / "train/manifest.bin"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "manifest.bin").write_bytes(manifest.read_bytes())
+    with pytest.raises(InvalidTag):
+        EncryptedDataset(tmp_path, "other", key=key)
+
+    first, second, *_ = sorted((tmp_path / "train").glob("*/*.bin"))
+    first.write_bytes(second.read_bytes())
+    with pytest.raises(InvalidTag):
+        next(iter(ds))
+    first.write_bytes(b"short")
+    with pytest.raises(ValueError, match="length"):
+        next(iter(ds))
+    damaged = bytearray(manifest.read_bytes())
+    damaged[-1] ^= 1
+    manifest.write_bytes(damaged)
+    with pytest.raises(InvalidTag):
+        EncryptedDataset(tmp_path, "train", key=key)
