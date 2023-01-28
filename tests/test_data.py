@@ -82,3 +82,28 @@ def test_authentication_and_order(tmp_path, key):
     manifest.write_bytes(damaged)
     with pytest.raises(InvalidTag):
         EncryptedDataset(tmp_path, "train", key=key)
+
+
+@pytest.mark.parametrize("split", ["../test", "a/b", r"x\y", "", "/root", "a:b"])
+def test_invalid_split(tmp_path, key, split):
+    with pytest.raises(ValueError, match="split"):
+        publish(tmp_path, key, split)
+    assert not list(tmp_path.iterdir())
+
+
+def test_validate_records_before_publication(tmp_path, key):
+    def attempt(source, **kwargs):
+        params = dict(key=key, num_classes=32, shard_size=4)
+        params.update(kwargs)
+        with pytest.raises(ValueError):
+            write_split(tmp_path, "train", source, **params)
+        assert not (tmp_path / "train/manifest.bin").exists()
+
+    attempt([])
+    attempt(records(3), shard_size=0)
+    attempt(records(3), key=b"short")
+    attempt(records(3), num_classes=2)
+    attempt([(np.zeros((1, 1, 1)), 1)])
+    attempt([(np.zeros((1, 1, 1), dtype=np.uint8), -1)])
+    attempt([(np.zeros((1, 0, 1), dtype=np.uint8), 0)])
+    attempt([*records(1), (np.zeros((1, 1, 1), dtype=np.uint8), 1)])
