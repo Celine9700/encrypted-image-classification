@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import torch
 from cryptography.exceptions import InvalidTag
+from torch.utils.data import DataLoader
 
 from encrypted_vision.data import EncryptedDataset, write_split
 
@@ -107,3 +108,25 @@ def test_validate_records_before_publication(tmp_path, key):
     attempt([(np.zeros((1, 1, 1), dtype=np.uint8), -1)])
     attempt([(np.zeros((1, 0, 1), dtype=np.uint8), 0)])
     attempt([*records(1), (np.zeros((1, 1, 1), dtype=np.uint8), 1)])
+
+
+def test_deterministic_rank_sharding(tmp_path, key):
+    publish(tmp_path, key, n=19)
+    datasets = [
+        EncryptedDataset(tmp_path, "train", key=key, rank=rank, world_size=3, seed=6, shuffle=True)
+        for rank in range(3)
+    ]
+
+    def collect(epoch):
+        result = []
+        for ds in datasets:
+            ds.set_epoch(epoch)
+            labels = [int(label) for _, label in ds]
+            assert len(ds) == len(labels)
+            assert ds.batch_count(3) == len(list(DataLoader(ds, batch_size=3)))
+            result.extend(labels)
+        assert sorted(result) == list(range(19))
+        return result
+
+    assert collect(0) == collect(0)
+    assert collect(0) != collect(1)

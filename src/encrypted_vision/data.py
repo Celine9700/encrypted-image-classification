@@ -171,6 +171,15 @@ class EncryptedDataset(IterableDataset):
     def __len__(self) -> int:
         return sum(self.shard_count(i) for i in self.shard_indices())
 
+    def batch_count(self, batch_size: int, num_workers: int = 0) -> int:
+        """Number of DataLoader batches on this rank with drop_last=False."""
+        if batch_size < 1 or num_workers < 0:
+            raise ValueError("invalid batch size or worker count")
+        sizes = [0] * max(1, num_workers)
+        for offset, index in enumerate(self.shard_indices()):
+            sizes[offset % len(sizes)] += self.shard_count(index)
+        return sum((size + batch_size - 1) // batch_size for size in sizes)
+
     def __iter__(self) -> Iterator[tuple[torch.Tensor, int]]:
         worker = get_worker_info()
         indices = self.shard_indices()
