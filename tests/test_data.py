@@ -130,3 +130,21 @@ def test_deterministic_rank_sharding(tmp_path, key):
 
     assert collect(0) == collect(0)
     assert collect(0) != collect(1)
+
+
+def test_persistent_worker_epoch_and_batch_count(tmp_path, key):
+    publish(tmp_path, key)
+    ds = EncryptedDataset(tmp_path, "train", key=key, seed=1234, shuffle=True)
+    loader = DataLoader(ds, num_workers=2, persistent_workers=True, batch_size=4)
+
+    def collect(epoch):
+        ds.set_epoch(epoch)
+        batches = [labels.tolist() for _, labels in loader]
+        assert len(batches) == ds.batch_count(4, 2)
+        result = [label for labels in batches for label in labels]
+        assert sorted(result) == list(range(17))
+        return result
+
+    first = collect(0)
+    assert first != collect(1)
+    assert first == collect(0)
