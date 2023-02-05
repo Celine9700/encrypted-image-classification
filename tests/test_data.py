@@ -1,6 +1,7 @@
 """Split integrity, snapshot publication and DataLoader integration tests."""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -148,3 +149,21 @@ def test_persistent_worker_epoch_and_batch_count(tmp_path, key):
     first = collect(0)
     assert first != collect(1)
     assert first == collect(0)
+
+
+def test_s3_roundtrip_and_truncation(key):
+    boto3 = pytest.importorskip("boto3")
+    moto = pytest.importorskip("moto")
+    with moto.mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        bucket = "encrypted-vision-test"
+        client.create_bucket(Bucket=bucket)
+        ds = publish(f"s3://{bucket}/unit/test", key)
+        assert [label for _, label in ds] == list(range(17))
+        objects = client.list_objects_v2(Bucket=bucket)["Contents"]
+        assert len(objects) == ds.num_shards + 1
+        assert all(obj["Key"].startswith("unit/test/train/") for obj in objects)
+        first = next(obj["Key"] for obj in objects if Path(obj["Key"]).name == "00000000.bin")
+        client.put_object(Bucket=bucket, Key=first, Body=b"")
+        with pytest.raises(ValueError, match="length"):
+            next(iter(ds))
