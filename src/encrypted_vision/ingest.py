@@ -4,6 +4,10 @@ import os
 import secrets
 from pathlib import Path
 
+import numpy as np
+
+from .data import write_split
+
 SPLITS = ("train", "val", "test")
 FORMATS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff"}
 
@@ -22,3 +26,25 @@ def read_key(path: Path) -> bytes:
     if len(key) != 32:
         raise ValueError("expected a file containing 32 raw key bytes")
     return key
+
+
+def digits(root: str, key: bytes, *, shard_size: int = 128, seed: int = 42) -> dict[str, int]:
+    """Use the same stratified partitions across all architectures and shard layouts."""
+    from sklearn.datasets import load_digits
+    from sklearn.model_selection import train_test_split
+
+    images, targets = load_digits(return_X_y=True)
+    pixels = np.rint(images.reshape(-1, 1, 8, 8) * (255 / 16)).astype(np.uint8)
+    train, holdout = train_test_split(
+        np.arange(len(pixels)), test_size=0.30, random_state=seed, stratify=targets
+    )
+    val, test = train_test_split(
+        holdout, test_size=0.5, random_state=seed, stratify=targets[holdout]
+    )
+    result = {}
+    for split, indices in zip(SPLITS, (train, val, test), strict=True):
+        records = ((pixels[i], int(targets[i])) for i in indices)
+        result[split] = write_split(
+            root, split, records, key=key, shard_size=shard_size, num_classes=10
+        )
+    return result
