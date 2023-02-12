@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageOps
 
 from .data import write_split
 
@@ -48,3 +49,15 @@ def digits(root: str, key: bytes, *, shard_size: int = 128, seed: int = 42) -> d
             root, split, records, key=key, shard_size=shard_size, num_classes=10
         )
     return result
+
+
+def decode(path: Path, size: int, channels: int) -> np.ndarray:
+    if channels not in (1, 3) or not 8 <= size <= 2048:
+        raise ValueError("expected 1 or 3 channels and an image size between 8 and 2048")
+    with Image.open(path) as source:
+        if source.width * source.height > 32_000_000:
+            raise ValueError(f"image exceeds the 32 MP decode limit: {path.name}")
+        image = ImageOps.exif_transpose(source).convert("L" if channels == 1 else "RGB")
+        image = ImageOps.pad(image, (size, size), method=Image.Resampling.BILINEAR)
+        array = np.asarray(image, dtype=np.uint8)
+    return np.ascontiguousarray(array[None] if channels == 1 else array.transpose(2, 0, 1))
