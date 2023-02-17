@@ -3,7 +3,8 @@
 import os
 import secrets
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -92,3 +93,42 @@ def _interleaved(folder: Path, classes: list[str]) -> Iterator[tuple[Path, int]]
         yield path, index
         active.append((index, paths))
         seen.add(index)
+
+
+def _preprocess(
+    items: Iterable[tuple[Path, int]], size: int, channels: int, workers: int
+) -> Iterator[tuple[np.ndarray, int]]:
+    if workers < 1:
+        raise ValueError("use at least one decoder")
+    # Avoid executor.map materializing millions of pending futures on Python 3.11.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque()
+        for path, label in items:
+            pending.append((pool.submit(decode, path, size, channels), label))
+            if len(pending) == 2 * workers:
+                future, index = pending.popleft()
+                yield future.result(), index
+        for future, index in pending:
+            yield future.result(), index
+
+
+def folders(
+    source: Path, root: str, key: bytes, *, size: int, channels: int, workers: int, shard_size: int
+) -> dict[str, int]:
+    """Expect source/{train,val,test}/class_name/... with an identical label vocabulary."""
+    labels = []
+    for split in SPLITS:
+        folder = source / split
+        if folder.is_symlink():
+            raise ValueError("split directories must not be symlinks")
+        names = sorted(p.name for p in folder.iterdir() if p.is_dir() and not p.is_symlink())
+        if len(names) < 2 or (labels and labels != names):
+            raise ValueError(f"{split} must have the same two or more classes as train")
+        labels = names
+    result = {}
+    for split in SPLITS:
+        records = _preprocess(_interleaved(source / split, labels), size, channels, workers)
+        result[split] = write_split(
+            root, split, records, key=key, shard_size=shard_size, num_classes=len(labels)
+        )
+    return result
