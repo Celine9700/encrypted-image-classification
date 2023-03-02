@@ -1,5 +1,6 @@
 """Image classifiers for trusted training and a compact polynomial student."""
 
+import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
@@ -64,3 +65,39 @@ class _Residual(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         return F.silu(self.path(x) + self.skip(x))
+
+
+class _DualStem(nn.Module):
+    """Fuse intensities and signed gradients using channel and location gates."""
+
+    def __init__(self, in_channels: int, width: int, stride: int):
+        super().__init__()
+        self.in_channels = in_channels
+        dx = torch.tensor([[-1.0, 0, 1], [-2, 0, 2], [-1, 0, 1]]) / 4
+        filters = torch.stack((dx, dx.T)).unsqueeze(1).repeat(in_channels, 1, 1, 1)
+        self.register_buffer("sobel", filters)
+        self.appearance = _conv(in_channels, width, stride)
+        self.contour = nn.Sequential(
+            _conv(2 * in_channels, width, stride),
+            nn.Conv2d(width, width, 5, padding=2, groups=width, bias=False),
+            nn.Conv2d(width, width, 1, bias=False),
+            nn.GroupNorm(4, width),
+            nn.SiLU(),
+        )
+        self.channel = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(2 * width, width // 2, 1),
+            nn.SiLU(),
+            nn.Conv2d(width // 2, width, 1),
+        )
+        self.spatial = nn.Conv2d(2 * width, 1, 1, bias=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        # Replicating border pixels prevents a spurious frame around flat inputs.
+        padded = F.pad(x, (1, 1, 1, 1), mode="replicate")
+        gradients = F.conv2d(padded, self.sobel, groups=self.in_channels)
+        color = self.appearance(x)
+        edges = self.contour(gradients)
+        both = torch.cat((color, edges), dim=1)
+        gate = torch.sigmoid(self.channel(both) + self.spatial(both))
+        return color + gate * (edges - color)
