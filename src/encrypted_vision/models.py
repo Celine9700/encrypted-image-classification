@@ -101,3 +101,50 @@ class _DualStem(nn.Module):
         both = torch.cat((color, edges), dim=1)
         gate = torch.sigmoid(self.channel(both) + self.spatial(both))
         return color + gate * (edges - color)
+
+
+class _ResidualCNN(nn.Module):
+    """Use the same residual trunk for both sides of the stem ablation."""
+
+    def __init__(self, channels: int, classes: int, size: int, *, dual: bool):
+        super().__init__()
+        if channels not in (1, 3) or size < 8:
+            raise ValueError("expected grayscale or RGB images at least 8x8")
+        if classes < 2:
+            raise ValueError("num_classes must be at least 2")
+        self.channels = channels
+        self.size = size
+        if size < 16:
+            widths = (16, 32)
+        elif size < 64:
+            widths = (32, 64, 128)
+        else:
+            widths = (32, 64, 128, 256)
+        stem = _DualStem if dual else _conv
+        self.stem = stem(channels, widths[0], 2 if size >= 64 else 1)
+        blocks = [_Residual(widths[0], widths[0])]
+        for previous, width in zip(widths, widths[1:]):
+            blocks.append(_Residual(previous, width, stride=2))
+            if size >= 32:
+                blocks.append(_Residual(width, width))
+        self.trunk = nn.Sequential(*blocks)
+        # A 2x2 grid retains coarse position even for the smallest images.
+        self.head = nn.Sequential(
+            nn.AdaptiveAvgPool2d(2),
+            nn.Flatten(),
+            nn.LayerNorm(4 * widths[-1]),
+            nn.Linear(4 * widths[-1], classes),
+        )
+
+    def forward(self, x: Tensor) -> Tensor:
+        _check_input(x, self.channels, self.size)
+        return self.head(self.trunk(self.stem(x)))
+
+
+def make_model(name: str, in_channels: int, num_classes: int, image_size: int) -> nn.Module:
+    """Build a model that takes normalized NCHW images and returns raw logits."""
+    if name == "poly":
+        return PolyCNN(in_channels, num_classes, image_size)
+    if name in {"dual", "resnet"}:
+        return _ResidualCNN(in_channels, num_classes, image_size, dual=name == "dual")
+    raise ValueError(f"unknown model {name!r}, choose dual, resnet or poly")
