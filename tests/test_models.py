@@ -18,6 +18,28 @@ def test_backward_on_singleton_training_batch(name):
         assert weight.grad.abs().sum() > 0, key
 
 
+@pytest.mark.parametrize("name", ["dual", "resnet"])
+@pytest.mark.parametrize("size", [31, 64, 128])
+def test_rgb_models_do_not_mix_batch_members(name, size):
+    model = make_model(name, 3, 17, size).eval()
+    x = torch.rand(2, 3, size, size)
+    with torch.inference_mode():
+        pred = model(x)
+        assert pred.shape == (2, 17)
+        torch.testing.assert_close(pred[:1], model(x[:1]), rtol=1e-4, atol=1e-5)
+
+
+def test_sobel_filters_are_channel_local_and_preserve_constant_borders():
+    stem = make_model("dual", 3, 10, 32).stem
+    assert "sobel" in dict(stem.named_buffers())
+    x = torch.full((1, 3, 32, 32), 0.5)
+    x[:, 1, :, 10:] = 1
+    gradients = F.conv2d(F.pad(x, (1, 1, 1, 1), mode="replicate"), stem.sobel, groups=3)
+    expected = torch.zeros_like(gradients)
+    expected[:, 2, :, 9:11] = 0.5
+    torch.testing.assert_close(gradients, expected)
+
+
 def test_poly_matches_channel_major_patch_evaluation():
     model = PolyCNN(1, 10, 8)
     x = torch.rand(3, 1, 8, 8)
