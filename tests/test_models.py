@@ -49,3 +49,28 @@ def test_poly_matches_channel_major_patch_evaluation():
     hidden = conv.square().flatten(1) @ model.fc1.weight.T + model.fc1.bias
     logits = hidden.square() @ model.fc2.weight.T + model.fc2.bias
     torch.testing.assert_close(model(x), logits)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("unknown", 1, 10, 8),
+        ("poly", 3, 10, 8),
+        ("poly", 1, 10, 12),
+        ("dual", 4, 10, 32),
+        ("resnet", 3, 10, 7),
+        ("poly", 1, 1, 8),
+        ("resnet", 1, 1, 8),
+    ],
+)
+def test_invalid_model_config(args):
+    with pytest.raises(ValueError):
+        make_model(*args)
+
+
+def test_model_rejects_wrong_input_layout_or_dtype():
+    model = make_model("dual", 3, 10, 32)
+    with pytest.raises(ValueError, match="expected"):
+        model(torch.rand(2, 32, 32, 3))
+    with pytest.raises(TypeError, match="floating point"):
+        model(torch.zeros(2, 3, 32, 32, dtype=torch.uint8))
