@@ -1,11 +1,17 @@
 """Supervised and teacher-guided CNN training on trusted, key-bearing workers."""
 
 import math
+import os
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
+import torch
 import torch.distributed as dist
+from torch import nn
 
 from .data import EncryptedDataset
+from .models import make_model
 
 
 @dataclass(frozen=True)
@@ -37,3 +43,20 @@ def _check_split(ds: EncryptedDataset, spec: dict):
         raise ValueError("dataset dimensions disagree with model input")
     if ds.num_classes != spec["num_classes"]:
         raise ValueError("dataset and model have different class counts")
+
+
+def _save(payload: dict, target: Path) -> None:
+    with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        path = Path(tmp.name)
+    try:
+        torch.save(payload, path)
+        os.replace(path, target)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def load_model(path: Path, device: torch.device) -> tuple[nn.Module, dict]:
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    model = make_model(**state["spec"])
+    model.load_state_dict(state["weights"])
+    return model.to(device).eval(), state["spec"]
