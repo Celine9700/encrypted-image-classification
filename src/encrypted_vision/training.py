@@ -8,7 +8,9 @@ from tempfile import NamedTemporaryFile
 
 import torch
 import torch.distributed as dist
-from torch import nn
+import torch.nn.functional as F
+from torch import Tensor, nn
+from torch.utils.data import DataLoader
 
 from .data import EncryptedDataset
 from .models import make_model
@@ -60,3 +62,29 @@ def load_model(path: Path, device: torch.device) -> tuple[nn.Module, dict]:
     model = make_model(**state["spec"])
     model.load_state_dict(state["weights"])
     return model.to(device).eval(), state["spec"]
+
+
+def objective(
+    logits: Tensor, labels: Tensor, teacher_logits: Tensor | None, config: Config
+) -> Tensor:
+    """Return a sum. Each distributed step normalizes by its global sample count."""
+    hard = F.cross_entropy(logits, labels, reduction="sum")
+    if teacher_logits is None:
+        return hard
+    t = config.temperature
+    soft = F.kl_div(
+        F.log_softmax(logits / t, dim=1),
+        F.softmax(teacher_logits.detach() / t, dim=1),
+        reduction="sum",
+    )
+    return (1 - config.alpha) * hard + config.alpha * (t * t) * soft
+
+
+def _loader(data: EncryptedDataset, config: Config, device: torch.device) -> DataLoader:
+    return DataLoader(
+        data,
+        batch_size=config.batch_size,
+        num_workers=config.workers,
+        persistent_workers=config.workers > 0,
+        pin_memory=device.type == "cuda",
+    )
