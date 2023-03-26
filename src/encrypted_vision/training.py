@@ -88,3 +88,41 @@ def _loader(data: EncryptedDataset, config: Config, device: torch.device) -> Dat
         persistent_workers=config.workers > 0,
         pin_memory=device.type == "cuda",
     )
+
+
+@torch.inference_mode()
+def score(model: nn.Module, batches: DataLoader, device: torch.device) -> dict:
+    """Accumulate O(classes) statistics and reduce once after the last batch."""
+    model.eval()
+    n_classes = batches.dataset.num_classes
+    totals = torch.zeros((3, n_classes), dtype=torch.int64, device=device)
+    loss = torch.zeros((), device=device, dtype=torch.float64)
+    for x, y in batches:
+        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+        logits = model(x)
+        loss += F.cross_entropy(logits, y, reduction="sum").double()
+        pred = logits.argmax(1)
+        for row, labels in enumerate((y, pred, y[pred == y])):
+            totals[row] += torch.bincount(labels, minlength=n_classes)
+    if _world()[1] > 1:
+        dist.all_reduce(totals)
+        dist.all_reduce(loss)
+    actual, predicted, matched = totals.double()
+    n = int(actual.sum())
+    if n != batches.dataset.total_count or not torch.isfinite(loss):
+        raise RuntimeError("incomplete evaluation or non-finite loss")
+    f1 = 2 * matched / (actual + predicted).clamp_min(1)
+    return {
+        "samples": n,
+        "accuracy": float(matched.sum() / n),
+        "macro_f1": float(f1.mean()),
+        "cross_entropy": float(loss / n),
+    }
+
+
+def evaluate(root: str, key: bytes, checkpoint: Path, device: torch.device, config: Config) -> dict:
+    rank, world = _world()
+    data = EncryptedDataset(root, "test", key=key, rank=rank, world_size=world)
+    model, spec = load_model(checkpoint, device)
+    _check_split(data, spec)
+    return score(model, _loader(data, config, device), device)
