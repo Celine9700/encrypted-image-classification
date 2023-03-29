@@ -2,6 +2,7 @@
 
 import math
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -117,6 +118,61 @@ def score(model: nn.Module, batches: DataLoader, device: torch.device) -> dict:
         "accuracy": float(matched.sum() / n),
         "macro_f1": float(f1.mean()),
         "cross_entropy": float(loss / n),
+    }
+
+
+def _train_epoch(
+    network: nn.Module,
+    teacher: nn.Module | None,
+    batches: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    config: Config,
+    device: torch.device,
+) -> dict:
+    network.train()
+    data = batches.dataset
+    world = _world()[1]
+    steps = torch.tensor(data.batch_count(config.batch_size, config.workers), device=device)
+    if world > 1:
+        dist.all_reduce(steps, op=dist.ReduceOp.MAX)
+    use_amp = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    start = time.perf_counter()
+    iterator = iter(batches)
+    totals = torch.zeros(2, device=device, dtype=torch.float64)
+    for _ in range(int(steps)):
+        batch = next(iterator, None)
+        if batch is None:
+            # A short final shard can exhaust a rank early. Keep DDP collectives
+            # and Adam moments aligned without giving a dummy sample any weight.
+            x = torch.zeros(1, *data.shape, device=device)
+            y = torch.zeros(1, dtype=torch.long, device=device)
+            n = 0
+        else:
+            x, y = (v.to(device, non_blocking=True) for v in batch)
+            n = len(y)
+        count = torch.tensor(float(n), device=device)
+        if world > 1:
+            dist.all_reduce(count)
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_amp):
+            with torch.no_grad():
+                guidance = teacher(x).float() if teacher is not None else None
+            logits = network(x)
+        loss = objective(logits.float(), y, guidance, config) if n else logits.sum() * 0
+        # DDP averages gradients across ranks, including those with partial batches.
+        (loss * (world / count)).backward()
+        nn.utils.clip_grad_norm_(network.parameters(), 1.0, error_if_nonfinite=True)
+        optimizer.step()
+        totals[0] += loss.detach().double()
+        totals[1] += n
+    if world > 1:
+        dist.all_reduce(totals)
+    total_loss, samples = totals.tolist()
+    if samples != data.total_count:
+        raise RuntimeError("training did not consume every sample exactly once")
+    return {
+        "train_loss": total_loss / samples,
+        "train_images_per_second": samples / (time.perf_counter() - start),
     }
 
 
