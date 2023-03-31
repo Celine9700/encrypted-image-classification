@@ -1,9 +1,10 @@
 """Supervised and teacher-guided CNN training on trusted, key-bearing workers."""
 
+import json
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -11,6 +12,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
 
 from .data import EncryptedDataset
@@ -174,6 +176,83 @@ def _train_epoch(
         "train_loss": total_loss / samples,
         "train_images_per_second": samples / (time.perf_counter() - start),
     }
+
+
+def train(
+    root: str,
+    key: bytes,
+    out: Path,
+    config: Config,
+    device: torch.device,
+    *,
+    teacher_path: Path | None = None,
+) -> dict:
+    """Select on validation accuracy. Test data is opened only by evaluate()."""
+    rank, world = _world()
+    params = {"key": key, "rank": rank, "world_size": world}
+    data = EncryptedDataset(root, "train", shuffle=True, seed=config.seed, **params)
+    val = EncryptedDataset(root, "val", **params)
+    spec = dict(
+        name=config.model,
+        in_channels=data.shape[0],
+        image_size=data.shape[1],
+        num_classes=data.num_classes,
+    )
+    for ds in (data, val):
+        _check_split(ds, spec)
+    torch.manual_seed(config.seed)
+    model = make_model(**spec).to(device)
+    network = model
+    if world > 1:
+        ids = [device.index] if device.type == "cuda" else None
+        network = DistributedDataParallel(model, device_ids=ids, broadcast_buffers=False)
+    teacher = None
+    if teacher_path:
+        teacher, teacher_spec = load_model(teacher_path, device)
+        _check_split(data, teacher_spec)
+        teacher.requires_grad_(False)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config.lr, weight_decay=0.001)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=config.epochs, eta_min=config.lr * 0.05
+    )
+    train_loader = _loader(data, config, device)
+    val_loader = _loader(val, config, device)
+    if rank == 0:
+        out.mkdir(parents=True, exist_ok=True)
+    best = -1.0
+    history = []
+    for epoch in range(config.epochs):
+        data.set_epoch(epoch)
+        metrics = _train_epoch(network, teacher, train_loader, optimizer, config, device)
+        metrics.update(epoch=epoch + 1, lr=schedule.get_last_lr()[0])
+        metrics["validation"] = score(model, val_loader, device)
+        schedule.step()
+        history.append(metrics)
+        if rank == 0:
+            print(json.dumps(metrics, allow_nan=False), flush=True)
+        accuracy = metrics["validation"]["accuracy"]
+        if accuracy > best:
+            best = accuracy
+            best_epoch = epoch + 1
+            if rank == 0:
+                _save(
+                    {"spec": spec, "weights": model.state_dict(), "epoch": best_epoch},
+                    out / "best.pt",
+                )
+    report = {
+        "config": asdict(config),
+        "teacher": teacher_spec["name"] if teacher else None,
+        "parameters": sum(p.numel() for p in model.parameters()),
+        "train_samples": data.total_count,
+        "best_epoch": best_epoch,
+        "best_val_accuracy": best,
+        "history": history,
+    }
+    if rank == 0:
+        (out / "training.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    if world > 1:
+        dist.barrier()
+    return report
 
 
 def evaluate(root: str, key: bytes, checkpoint: Path, device: torch.device, config: Config) -> dict:
