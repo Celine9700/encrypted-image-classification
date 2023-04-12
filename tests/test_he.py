@@ -35,3 +35,14 @@ def test_public_evaluator_matches_torch_across_requests(client):
         assert actual.argmax() == expected.argmax()
     with pytest.raises(ValueError, match="encoded image size"):
         server.evaluate(result)
+
+
+def test_reject_secret_key_on_server():
+    context = ts.context(
+        ts.SCHEME_TYPE.CKKS,
+        poly_modulus_degree=8192,
+        coeff_mod_bit_sizes=[31] + [26] * 6 + [31],
+        n_threads=1,
+    )
+    with pytest.raises(ValueError, match="secret key"):
+        Evaluator(context.serialize(save_secret_key=True), PolyCNN(1, 10, 8))
