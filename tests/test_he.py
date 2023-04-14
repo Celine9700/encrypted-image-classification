@@ -46,3 +46,16 @@ def test_reject_secret_key_on_server():
     )
     with pytest.raises(ValueError, match="secret key"):
         Evaluator(context.serialize(save_secret_key=True), PolyCNN(1, 10, 8))
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        torch.zeros(8, 8),
+        torch.zeros(1, 8, 8, dtype=torch.uint8),
+        torch.full((1, 8, 8), float("nan")),
+    ],
+)
+def test_reject_invalid_image(client, image):
+    with pytest.raises(ValueError):
+        client.encrypt(image)
