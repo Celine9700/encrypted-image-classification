@@ -1,11 +1,13 @@
 """CLI for data preparation, training, evaluation and client-side prediction."""
 
 import json
+import os
 import platform
 from importlib.metadata import version
 from pathlib import Path
 
 import torch
+import torch.distributed as dist
 
 from .ingest import create_key, digits, read_key
 from .training import Config, evaluate, train
@@ -45,3 +47,37 @@ def experiment(work: Path, samples: int) -> dict:
     results["encrypted"] = compare(root, key, work / "poly" / "best.pt", samples)
     (work / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf8")
     return results
+
+
+def _fit_or_test(args, key: bytes) -> dict:
+    rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if args.device == "cuda":
+        torch.cuda.set_device(rank)
+        device = torch.device("cuda", rank)
+    else:
+        device = torch.device("cpu")
+    if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+        dist.init_process_group("nccl" if device.type == "cuda" else "gloo")
+    try:
+        shared = dict(batch_size=args.batch_size, workers=args.workers)
+        if args.action == "test":
+            return evaluate(args.root, key, args.checkpoint, device, Config(**shared))
+        cfg = Config(
+            model=args.model,
+            epochs=args.epochs,
+            lr=args.lr,
+            seed=args.seed,
+            temperature=args.temperature,
+            alpha=args.alpha,
+            **shared,
+        )
+        if not dist.is_initialized() or dist.get_rank() == 0:
+            args.out.mkdir(parents=True, exist_ok=False)
+        if dist.is_initialized():
+            dist.barrier()
+        result = train(args.root, key, args.out, cfg, device, teacher_path=args.teacher)
+        result.pop("history")
+        return result
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
