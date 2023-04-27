@@ -9,8 +9,9 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-from .ingest import create_key, digits, read_key
-from .training import Config, evaluate, train
+from .ingest import create_key, decode, digits, read_key
+from .models import PolyCNN
+from .training import Config, evaluate, load_model, train
 
 
 def experiment(work: Path, samples: int) -> dict:
@@ -81,3 +82,23 @@ def _fit_or_test(args, key: bytes) -> dict:
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
+
+
+@torch.inference_mode()
+def predict(checkpoint: Path, path: Path, encrypted: bool) -> dict:
+    model, spec = load_model(checkpoint, torch.device("cpu"))
+    pixels = decode(path, spec["image_size"], spec["in_channels"])
+    image = torch.tensor(pixels, dtype=torch.float32).div_(255)
+    if encrypted:
+        from .he import Client, Evaluator
+
+        if not isinstance(model, PolyCNN):
+            raise ValueError("encrypted prediction requires a poly checkpoint")
+        client = Client()
+        server = Evaluator(client.public_context(), model)
+        scores = client.decrypt(server.evaluate(client.encrypt(image)))
+    else:
+        scores = model(image.unsqueeze(0))[0]
+    if not torch.isfinite(scores).all():
+        raise RuntimeError("non-finite prediction")
+    return {"class_index": int(scores.argmax()), "scores": scores.tolist()}
