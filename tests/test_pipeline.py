@@ -1,6 +1,11 @@
-import pytest
+from pathlib import Path
 
-from encrypted_vision.cli import parser, run
+import pytest
+import torch
+from PIL import Image
+
+from encrypted_vision.cli import parser, predict, run
+from encrypted_vision.data import EncryptedDataset
 from encrypted_vision.ingest import create_key, read_key
 
 
@@ -19,3 +24,42 @@ def test_keygen_refuses_to_destroy_existing_key(tmp_path):
     key.write_bytes(b"x" * 33)
     with pytest.raises(ValueError):
         read_key(key)
+
+
+def make_images(root: Path):
+    for split in ("train", "val", "test"):
+        for i, label in enumerate(("apple", "pear")):
+            folder = root / split / label
+            folder.mkdir(parents=True)
+            image = Image.new("RGB", (12, 8), color=(10, 110 * i, 30))
+            image.save(folder / "sample.png")
+
+
+def test_rgb_cli_roundtrip(tmp_path):
+    torch.set_num_threads(1)
+    raw, vault = tmp_path / "source", tmp_path / "data"
+    make_images(raw)
+    key = tmp_path / "test.key"
+    call("keygen", "--key-file", key)
+    shared = ["--root", vault, "--key-file", key]
+    counts = call("prepare", *shared, "--source", raw, "--size", 16, "--shard-size", 1)
+    assert counts == {"train": 2, "val": 2, "test": 2}
+    rows = list(EncryptedDataset(str(vault), "val", key=read_key(key)))
+    assert [label for _, label in rows] == [0, 1]
+    assert rows[1][0].shape == (3, 16, 16)
+    assert rows[1][0][1, 8, 8].item() == pytest.approx(110 / 255)
+
+    out = tmp_path / "run"
+    report = call("train", *shared, "--model", "dual", "--epochs", 1, "--out", out)
+    assert report["best_epoch"] == 1
+    with pytest.raises(FileExistsError):
+        call("train", *shared, "--out", out)
+    checkpoint = out / "best.pt"
+    metrics = call("test", *shared, "--checkpoint", checkpoint)
+    assert metrics["samples"] == 2
+    image = raw / "test/pear/sample.png"
+    assert len(predict(checkpoint, image, False)["scores"]) == 2
+    with pytest.raises(ValueError, match="poly"):
+        predict(checkpoint, image, True)
+    with pytest.raises(ValueError, match="poly"):
+        call("compare", *shared, "--checkpoint", checkpoint, "--samples", 1)
