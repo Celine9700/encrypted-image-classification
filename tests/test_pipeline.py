@@ -6,7 +6,7 @@ from PIL import Image
 
 from encrypted_vision.cli import parser, predict, run
 from encrypted_vision.data import EncryptedDataset
-from encrypted_vision.ingest import create_key, read_key
+from encrypted_vision.ingest import create_key, folders, read_key
 
 
 def call(*args):
@@ -63,3 +63,13 @@ def test_rgb_cli_roundtrip(tmp_path):
         predict(checkpoint, image, True)
     with pytest.raises(ValueError, match="poly"):
         call("compare", *shared, "--checkpoint", checkpoint, "--samples", 1)
+
+
+def test_mismatched_class_names_fail_before_upload(tmp_path):
+    raw = tmp_path / "source"
+    make_images(raw)
+    (raw / "test" / "grape").mkdir()
+    vault = tmp_path / "data"
+    with pytest.raises(ValueError, match="classes"):
+        folders(raw, str(vault), bytes(32), channels=1, size=8, workers=1, shard_size=2)
+    assert not vault.exists()
