@@ -7,6 +7,7 @@ from PIL import Image
 from encrypted_vision.cli import parser, predict, run
 from encrypted_vision.data import EncryptedDataset
 from encrypted_vision.ingest import create_key, folders, read_key
+from encrypted_vision.training import Config, objective
 
 
 def call(*args):
@@ -73,3 +74,14 @@ def test_mismatched_class_names_fail_before_upload(tmp_path):
     with pytest.raises(ValueError, match="classes"):
         folders(raw, str(vault), bytes(32), channels=1, size=8, workers=1, shard_size=2)
     assert not vault.exists()
+
+
+def test_distillation_does_not_backpropagate_to_teacher():
+    student = torch.randn(3, 4, requires_grad=True)
+    teacher = torch.randn(3, 4, requires_grad=True)
+    y = torch.tensor([0, 1, 3])
+    hard = objective(student, y, None, Config())
+    torch.testing.assert_close(hard, objective(student, y, teacher, Config(alpha=0)))
+    objective(student, y, teacher, Config()).backward()
+    assert torch.isfinite(student.grad).all()
+    assert teacher.grad is None
