@@ -6,8 +6,8 @@ from PIL import Image
 
 from encrypted_vision.cli import parser, predict, run
 from encrypted_vision.data import EncryptedDataset
-from encrypted_vision.ingest import create_key, folders, read_key
-from encrypted_vision.training import Config, objective
+from encrypted_vision.ingest import create_key, digits, folders, read_key
+from encrypted_vision.training import Config, evaluate, load_model, objective, train
 
 
 def call(*args):
@@ -85,3 +85,24 @@ def test_distillation_does_not_backpropagate_to_teacher():
     objective(student, y, teacher, Config()).backward()
     assert torch.isfinite(student.grad).all()
     assert teacher.grad is None
+
+
+def test_small_training_run_learns_from_digits(tmp_path):
+    torch.set_num_threads(1)
+    root = str(tmp_path / "digits")
+    cpu = torch.device("cpu")
+    key = bytes(range(32))
+    assert digits(root, key) == {"train": 1257, "val": 270, "test": 270}
+    teacher_run = tmp_path / "teacher"
+    train(root, key, teacher_run, Config(model="resnet", epochs=1), cpu)
+    cfg = Config(model="poly", epochs=5)
+    run_dir = tmp_path / "student"
+    result = train(root, key, run_dir, cfg, cpu, teacher_path=teacher_run / "best.pt")
+    assert result["teacher"] == "resnet"
+    assert result["history"][-1]["train_loss"] < result["history"][0]["train_loss"]
+    model, _ = load_model(run_dir / "best.pt", cpu)
+    assert not model.training
+    test = evaluate(root, key, run_dir / "best.pt", cpu, cfg)
+    assert test["samples"] == 270
+    assert 0.60 < test["macro_f1"] <= 1.0
+    assert 0.60 < test["accuracy"] <= 1.0
