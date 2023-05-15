@@ -1,0 +1,126 @@
+{
+  "dataset": "sklearn load_digits",
+  "split_seed": 42,
+  "split_sizes": {
+    "train": 1257,
+    "val": 270,
+    "test": 270
+  },
+  "environment": {
+    "python": "3.13.1",
+    "platform": "Windows",
+    "threads": 4,
+    "torch": "2.9.1+cpu",
+    "tenseal": "0.3.18",
+    "scikit-learn": "1.10.0"
+  },
+  "models": {
+    "dual": {
+      "config": {
+        "model": "dual",
+        "epochs": 12,
+        "batch_size": 64,
+        "lr": 0.003,
+        "seed": 42,
+        "workers": 0,
+        "temperature": 2.0,
+        "alpha": 0.35
+      },
+      "teacher": null,
+      "parameters": 22306,
+      "train_samples": 1257,
+      "best_epoch": 7,
+      "best_val_accuracy": 0.9888888888888889,
+      "test": {
+        "samples": 270,
+        "accuracy": 0.9925925925925926,
+        "macro_f1": 0.9923588215822576,
+        "cross_entropy": 0.031142181047686825
+      }
+    },
+    "poly": {
+      "config": {
+        "model": "poly",
+        "epochs": 32,
+        "batch_size": 64,
+        "lr": 0.003,
+        "seed": 42,
+        "workers": 0,
+        "temperature": 2.0,
+        "alpha": 0.35
+      },
+      "teacher": "dual",
+      "parameters": 1554,
+      "train_samples": 1257,
+      "best_epoch": 26,
+      "best_val_accuracy": 0.9555555555555556,
+      "test": {
+        "samples": 270,
+        "accuracy": 0.9629629629629629,
+        "macro_f1": 0.9627545534625387,
+        "cross_entropy": 0.13462877538469104
+      }
+    },
+    "resnet": {
+      "config": {
+        "model": "resnet",
+        "epochs": 12,
+        "batch_size": 64,
+        "lr": 0.003,
+        "seed": 42,
+        "workers": 0,
+        "temperature": 2.0,
+        "alpha": 0.35
+      },
+      "teacher": null,
+      "parameters": 20858,
+      "train_samples": 1257,
+      "best_epoch": 3,
+      "best_val_accuracy": 0.9777777777777777,
+      "test": {
+        "samples": 270,
+        "accuracy": 0.9703703703703703,
+        "macro_f1": 0.9706902011504249,
+        "cross_entropy": 0.08852557120499788
+      }
+    },
+    "poly-alone": {
+      "config": {
+        "model": "poly",
+        "epochs": 32,
+        "batch_size": 64,
+        "lr": 0.003,
+        "seed": 42,
+        "workers": 0,
+        "temperature": 2.0,
+        "alpha": 0.35
+      },
+      "teacher": null,
+      "parameters": 1554,
+      "train_samples": 1257,
+      "best_epoch": 28,
+      "best_val_accuracy": 0.9481481481481482,
+      "test": {
+        "samples": 270,
+        "accuracy": 0.9444444444444444,
+        "macro_f1": 0.9444171504776581,
+        "cross_entropy": 0.19261035389370387
+      }
+    }
+  },
+  "encrypted": {
+    "samples": 270,
+    "top1_matches": 270,
+    "top1_agreement": 1.0,
+    "plaintext_correct": 260,
+    "encrypted_correct": 260,
+    "mean_absolute_logit_error": 0.18829551416414755,
+    "max_absolute_logit_error": 1.060232162475586,
+    "setup_seconds": 8.175847400096245,
+    "public_context_bytes": 97402583,
+    "mean_request_and_response_bytes": 547474.2518518518,
+    "server_median_ms": 696.4595500030555,
+    "end_to_end_median_ms": 723.7696500378661,
+    "end_to_end_p95_ms": 1067.4895000411198
+  }
+}
