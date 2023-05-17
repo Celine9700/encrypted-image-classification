@@ -1,0 +1,29 @@
+{
+  "data": "synthetic uint8 RGB, local temporary storage",
+  "rows": 100000,
+  "shape": [
+    3,
+    32,
+    32
+  ],
+  "workers": 2,
+  "shards": 98,
+  "shard_size": 1024,
+  "stored_bytes": 307601644,
+  "max_plaintext_bytes_per_shard": 3149824,
+  "generate_and_write_rows_per_second": 16631.206439933852,
+  "read_and_verify_rows_per_second": 10280.003972562223,
+  "verified_pixel_sum": 39167425510,
+  "verified_class_counts": [
+    10000,
+    10000,
+    10000,
+    10000,
+    10000,
+    10000,
+    10000,
+    10000,
+    10000,
+    10000
+  ]
+}
